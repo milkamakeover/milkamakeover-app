@@ -424,6 +424,157 @@
       document.getElementById("bk_noteField").style.display = "none";
       document.getElementById("bk_noteToggle").style.display = "inline-block";
     }
+        if (document.getElementById("b_discount")) document.getElementById("b_discount").value = Number(b.discount || 0);
 
+    const defaultStaff = D.staff.length > 0 ? D.staff.at(0).name : "";
+    if (Array.isArray(b.items) && b.items.length > 0) {
+      bkServices = b.items.map(it => ({
+        name: it.name,
+        price: Number(it.price) || 0,
+        staffList: Array.isArray(it.staffList) && it.staffList.length ? [...it.staffList] : [defaultStaff]
+      }));
+    } else {
+      const fallbackStaff = (b.staff || "").split(",").map(s => s.trim()).filter(Boolean);
+      const staffArr = fallbackStaff.length ? fallbackStaff : [defaultStaff];
+      const cleanSvcNames = (b.service || "").split(",").map(s => s.trim()).filter(s => s && !s.startsWith("🛍️"));
+      const baseAmt = Number(b.amount || 0) + Number(b.discount || 0);
+      const perPrice = cleanSvcNames.length ? Math.round(baseAmt / cleanSvcNames.length) : baseAmt;
+      bkServices = cleanSvcNames.map((name, i) => ({
+        name,
+        price: i === cleanSvcNames.length - 1 ? (baseAmt - perPrice * (cleanSvcNames.length - 1)) : perPrice,
+        staffList: [...staffArr]
+      }));
+    }
 
-  
+    if (Array.isArray(b.products) && b.products.length > 0) {
+      bkProducts = b.products.map(p => {
+        const inv = D.inventory.find(i => i.id === p.id);
+        return {
+          id: p.id, name: p.name, price: Number(p.price) || 0, qty: Number(p.qty) || 1,
+          unit: p.unit || (inv ? inv.unit : "pcs"), maxStock: (inv ? inv.stock : 0) + (Number(p.qty) || 1)
+        };
+      });
+    } else {
+      bkProducts = new Array();
+    }
+
+    document.getElementById("b_payment").value = b.payment || "Cash";
+    if (b.balanceStatus === "pending" && Number(b.balanceDue) > 0) {
+      document.getElementById("b_hasBalance").checked = true;
+      document.getElementById("b_balanceFields").style.display = "block";
+      document.getElementById("b_amountPaid").value = Number(b.amountPaid) || 0;
+      document.getElementById("b_balanceDue").value = Number(b.balanceDue) || 0;
+    } else {
+      document.getElementById("b_hasBalance").checked = false;
+      document.getElementById("b_balanceFields").style.display = "none";
+    }
+
+    document.getElementById("bk_paymentPanel").style.display = "none";
+    document.getElementById("bk_menuPopup").style.display = "none";
+    document.getElementById("bk_saveBtn").textContent = "✅ Update";
+
+    renderServicesCard();
+    renderBkProductsCard();
+    document.getElementById("bookingModal").classList.add("open");
+  };
+
+  window.getStaffBookingRevenue = function (b, staffName) {
+    if (Array.isArray(b.items) && b.items.length > 0) {
+      return b.items.reduce((sum, it) => {
+        const list = Array.isArray(it.staffList) ? it.staffList : new Array();
+        return list.includes(staffName) ? sum + (Number(it.price || 0) / list.length) : sum;
+      }, 0);
+    }
+    const staffList = (b.staff || "").split(",").map(s => s.trim()).filter(Boolean);
+    return staffList.includes(staffName) ? Number(b.amount || 0) / staffList.length : 0;
+  };
+
+  window.saveBooking = function (status) {
+    if (bkServices.length === 0 && bkProducts.length === 0) { toast("Please add at least one service or product!", "error"); return; }
+    const date = document.getElementById("b_date").value;
+    if (!editingBookingId && status !== "completed" && date < today()) {
+      if (!confirm('This is a past-dated entry. "Save" won\'t record payment details.\n\nUse "Checkout" instead to log payment mode properly.\n\nSave anyway without payment?')) return;
+    }
+    const name = document.getElementById("b_name").value.trim() || "Walk-in Customer";
+    const phone = document.getElementById("b_phone").value.trim();
+    const time = document.getElementById("b_time").value;
+    const paymentMode = document.getElementById("b_payment").value;
+    const discount = Number(document.getElementById("b_discount")?.value || 0);
+
+    const svcList = bkServices.map(s => s.name);
+    const prodList = bkProducts.map(p => "🛍️ " + p.name + " (x" + p.qty + ")");
+    const combinedItems = [...svcList, ...prodList].join(", ");
+
+    const amount = getBookingGrandTotal();
+    const defaultStaff = D.staff.length > 0 ? D.staff.at(0).name : "";
+    const staffNames = [...new Set(bkServices.flatMap(s => s.staffList))].join(", ") || defaultStaff;
+    const type = date === today() ? "walkin" : "booking";
+
+    const existing = editingBookingId ? D.bookings.find(x => x.id === editingBookingId) : null;
+    const finalStatus = existing ? (status === "completed" ? "completed" : existing.status) : (status || (type === "walkin" ? "in-progress" : "confirmed"));
+
+    const hasBalance = finalStatus === "completed" && document.getElementById("b_hasBalance").checked;
+    const amountPaid = hasBalance ? Number(document.getElementById("b_amountPaid").value) || 0 : amount;
+    const balanceDue = hasBalance ? Math.max(0, amount - amountPaid) : 0;
+
+    if (existing) {
+      if (Array.isArray(existing.products)) {
+        existing.products.forEach(oldP => {
+          const inv = D.inventory.find(i => i.id === oldP.id);
+          if (inv) { inv.stock += Number(oldP.qty || 0); inv.sold = Math.max(0, (inv.sold || 0) - Number(oldP.qty || 0)); }
+        });
+      }
+      D.productSales = D.productSales.filter(ps => ps.bookingId !== existing.id);
+      if (existing.status === "completed" && existing.clientPhone) {
+        const oldC = D.clients.find(c => c.phone === existing.clientPhone);
+        if (oldC) oldC.totalSpent = Math.max(0, Number(oldC.totalSpent) - Number(existing.amount || 0));
+      }
+    }
+
+    const bookingId = existing ? existing.id : Date.now();
+    bkProducts.forEach((p, idx) => {
+      const invItem = D.inventory.find(i => i.id === p.id);
+      if (invItem) { invItem.stock = Math.max(0, invItem.stock - p.qty); invItem.sold = (invItem.sold || 0) + p.qty; }
+      D.productSales.push({
+        id: Date.now() + 10 + idx, bookingId, productId: p.id, productName: p.name,
+        clientName: name, clientPhone: phone, qty: p.qty, amount: p.price * p.qty, date, payment: paymentMode
+      });
+    });
+
+    const recordData = {
+      id: bookingId, clientName: name, clientPhone: phone, service: combinedItems,
+      items: bkServices.map(s => ({ name: s.name, price: Number(s.price) || 0, staffList: [...s.staffList] })),
+      products: bkProducts.map(p => ({ id: p.id, name: p.name, price: Number(p.price) || 0, qty: Number(p.qty) || 1, unit: p.unit })),
+      discount, staff: staffNames, date, time, amount, amountPaid, balanceDue,
+      balanceStatus: balanceDue > 0 ? "pending" : "none",
+      balancePaidDate: existing ? (existing.balancePaidDate || "") : "",
+      payment: paymentMode, notes: document.getElementById("b_notes").value,
+      status: finalStatus, type: existing ? existing.type : type
+    };
+
+    if (existing) {
+      Object.assign(existing, recordData);
+      if (finalStatus === "completed" && phone) {
+        const newC = D.clients.find(c => c.phone === phone);
+        if (newC) newC.totalSpent = Number(newC.totalSpent) + amount;
+      }
+    } else {
+      D.bookings.push(recordData);
+      if (phone && !D.clients.find(c => c.phone === phone)) {
+        D.clients.push({ id: Date.now() + 1, name: recordData.clientName, phone, email: "", birthday: "", visits: 0, totalSpent: 0, lastVisit: recordData.date, notes: "" });
+      }
+    }
+
+    const wasEdit = !!existing;
+    editingBookingId = null;
+    saveData();
+    closeModal("bookingModal");
+    renderAll();
+    toast(wasEdit ? "✅ Entry updated!" : (status === "completed" ? "✅ Checkout complete!" : "✅ Entry saved!"));
+
+    if (!wasEdit && status === "completed" && confirm("Print bill for the customer?")) generateReceipt(recordData.id);
+    if (!wasEdit && status === "completed" && isAutoFeedbackOn() && recordData.clientPhone) setTimeout(() => waFeedbackBooking(recordData.id), 300);
+  };
+
+  renderAll();
+})();
