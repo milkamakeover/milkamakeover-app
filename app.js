@@ -3,7 +3,7 @@ import { getFirestore, doc, setDoc, onSnapshot, getDoc } from "https://gstatic.c
 
 const firebaseConfig = {
   apiKey: "AIzaSyBeqfL0egPyTmbxN4p_xq7Qhj8LNb-Qx3k",
-  authDomain: "://firebaseapp.com",
+  authDomain: "https://firebaseapp.com",
   projectId: "milka-makeover",
   storageBucket: "milka-makeover.firebasestorage.app",
   messagingSenderId: "594495486205",
@@ -14,96 +14,134 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
-const salonKeys = ['appointments', 'clients', 'products', 'sales', 'expenses', 'purchases', 'staff', 'services', 'settings'];
+const salonKeys = [
+  'appointments', 'clients', 'products', 'sales',
+  'expenses', 'purchases', 'staff', 'services',
+  'settings', 'attendance', 'advances', 'memberships'
+];
+
+let isSyncingFromCloud = false;
 
 function forceUIRefresh(isSuccess) {
-    const syncBtn = document.getElementById('sync-btn') || document.querySelector('[onclick*="sync"]');
-    if (syncBtn) {
-        if (isSuccess) {
-            syncBtn.style.backgroundColor = "#25d366";
-            syncBtn.innerHTML = `🟢 Synced`;
-        } else {
-            syncBtn.style.backgroundColor = "#e53935";
-            syncBtn.innerHTML = `🔴 Sync failed`;
-        }
+  const syncBtn = document.getElementById('sync-btn') || document.querySelector('[onclick*="sync"]');
+  if (syncBtn) {
+    if (isSuccess) {
+      syncBtn.style.backgroundColor = "#25d366";
+      syncBtn.innerHTML = `🟢 Synced`;
+    } else {
+      syncBtn.style.backgroundColor = "#e53935";
+      syncBtn.innerHTML = `🔴 Sync failed`;
     }
+  }
 }
 
-// ऐप के इंटरफ़ेस को जबरदस्ती अपडेट (DOM Reload) करने का फ़ंक्शन
 function triggerAppRender() {
-    window.dispatchEvent(new Event('storage'));
-    
-    // आपके HTML कोड के संभावित सभी मुख्य रेंडर फ़ंक्शंस को कॉल करना
-    const functionsToCall = [
-        'renderAll', 'loadData', 'renderAppointments', 'renderClients', 
-        'initApp', 'checkPinlock', 'updateDashboard', 'showData'
-    ];
-    
-    functionsToCall.forEach(funcName => {
-        if (typeof window[funcName] === "function") {
-            try { window[funcName](); } catch(e) { console.log(funcName + " load skip"); }
-        }
-    });
+  window.dispatchEvent(new Event('storage'));
+  const functionsToCall = [
+    'renderAll', 'loadData', 'renderAppointments', 'renderClients',
+    'initApp', 'checkPinlock', 'updateDashboard', 'showData',
+    'renderInventory', 'renderExpenses', 'renderStaff', 'renderServices'
+  ];
+
+  functionsToCall.forEach(funcName => {
+    if (typeof window[funcName] === "function") {
+      try {
+        window[funcName]();
+      } catch (e) {}
+    }
+  });
 }
 
-// 1. फ़ंक्शन: लोकल डेटा को फायरबेस पर अपलोड करना
+// 1. Local data ko Firebase server par upload karna
 async function syncLocalToCloud() {
-    let successCount = 0;
-    for (const key of salonKeys) {
-        const localData = localStorage.getItem(key);
-        if (localData) {
-            try {
-                await setDoc(doc(db, "salon_records", key), {
-                    data: JSON.parse(localData),
-                    lastUpdated: new Date().toISOString()
-                });
-                successCount++;
-            } catch (e) { console.error(e); }
-        } else {
-            successCount++;
-        }
-    }
-    forceUIRefresh(successCount === salonKeys.length);
-}
+  if (isSyncingFromCloud) return;
+  let successCount = 0;
 
-// 2. फ़ंक्शन: ऐप चालू होते ही डेटा डाउनलोड करके ज़बरदस्ती रीड कराना
-async function loadFromCloudOnStartup() {
-    let loadedAny = false;
-    for (const key of salonKeys) {
+  for (const key of salonKeys) {
+    const localData = localStorage.getItem(key);
+    if (localData !== null) {
+      try {
+        let parsedData;
         try {
-            const docSnap = await getDoc(doc(db, "salon_records", key));
-            if (docSnap.exists()) {
-                const cloudContent = docSnap.data().data;
-                localStorage.setItem(key, JSON.stringify(cloudContent));
-                loadedAny = true;
-            }
-        } catch (e) { console.error(e); }
+          parsedData = JSON.parse(localData);
+        } catch (err) {
+          parsedData = localData;
+        }
+        await setDoc(doc(db, "milka_salon_data", key), {
+          data: parsedData,
+          lastUpdated: new Date().toISOString()
+        });
+        successCount++;
+      } catch (e) {
+        console.error("Upload error for " + key, e);
+      }
+    } else {
+      successCount++;
     }
-    
-    triggerAppRender();
-    if (loadedAny) { forceUIRefresh(true); }
+  }
+  forceUIRefresh(successCount === salonKeys.length);
 }
 
-// 3. फ़ंक्शन: लाइव बदलावों को रियलटाइम सिंक करना
+// 2. App khulte hi server se data load karna
+async function loadFromCloudOnStartup() {
+  let loadedAny = false;
+  isSyncingFromCloud = true;
+
+  for (const key of salonKeys) {
+    try {
+      const docSnap = await getDoc(doc(db, "milka_salon_data", key));
+      if (docSnap.exists()) {
+        const cloudContent = docSnap.data().data;
+        const stringified = typeof cloudContent === 'string' ? cloudContent : JSON.stringify(cloudContent);
+        localStorage.setItem(key, stringified);
+        loadedAny = true;
+      }
+    } catch (e) {
+      console.error("Load error for " + key, e);
+    }
+  }
+
+  isSyncingFromCloud = false;
+  triggerAppRender();
+  if (loadedAny) {
+    forceUIRefresh(true);
+  } else {
+    // Agar cloud khali hai toh pehli baar local data upload karein
+    syncLocalToCloud();
+  }
+}
+
+// 3. Mobile aur Laptop par live changes sync karna
 function listenToCloudChanges() {
-    salonKeys.forEach((key) => {
-        onSnapshot(doc(db, "salon_records", key), (docSnap) => {
-            if (docSnap.exists()) {
-                const cloudContent = docSnap.data().data;
-                const localContent = localStorage.getItem(key);
-                if (JSON.stringify(cloudContent) !== localContent) {
-                    localStorage.setItem(key, JSON.stringify(cloudContent));
-                    triggerAppRender();
-                    forceUIRefresh(true);
-                }
-            }
-        }, () => { forceUIRefresh(false); });
+  salonKeys.forEach((key) => {
+    onSnapshot(doc(db, "milka_salon_data", key), (docSnap) => {
+      if (docSnap.exists()) {
+        const cloudContent = docSnap.data().data;
+        const stringified = typeof cloudContent === 'string' ? cloudContent : JSON.stringify(cloudContent);
+        const localContent = localStorage.getItem(key);
+
+        if (stringified !== localContent) {
+          isSyncingFromCloud = true;
+          localStorage.setItem(key, stringified);
+          triggerAppRender();
+          forceUIRefresh(true);
+          setTimeout(() => { isSyncingFromCloud = false; }, 300);
+        }
+      }
+    }, (error) => {
+      console.error("Snapshot error:", error);
+      forceUIRefresh(false);
     });
+  });
 }
 
-window.addEventListener('click', () => { setTimeout(syncLocalToCloud, 600); });
-window.addEventListener('keyup', () => { setTimeout(syncLocalToCloud, 600); });
+// Button click ya typing par auto-sync trigger
+window.syncNow = syncLocalToCloud;
+window.addEventListener('click', () => { setTimeout(syncLocalToCloud, 700); });
+window.addEventListener('keyup', () => { setTimeout(syncLocalToCloud, 700); });
 
 loadFromCloudOnStartup().then(() => {
-    listenToCloudChanges();
-}).catch(() => { forceUIRefresh(false); });
+  listenToCloudChanges();
+}).catch(() => {
+  forceUIRefresh(false);
+});
