@@ -576,5 +576,7 @@
     if (!wasEdit && status === "completed" && isAutoFeedbackOn() && recordData.clientPhone) setTimeout(() => waFeedbackBooking(recordData.id), 300);
   };
 
-  renderAll();
+    renderAll();
+}
 })();
+
