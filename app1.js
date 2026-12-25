@@ -1,6 +1,6 @@
 // ==================== MILKA STUDIO UPGRADE MODULE (app1.js) ====================
 (function () {
-  if (typeof window.D === "undefined") return;
+  if (typeof D === "undefined") return;
 
   // 1. WHATSAPP DIGITAL BILL
   window.waDigitalBill = function (id) {
