@@ -1,9 +1,10 @@
-import { initializeApp } from "https://gstatic.com";
-import { getFirestore, doc, setDoc, onSnapshot, getDoc } from "https://gstatic.com";
+const CDN_BASE = "https://www.gstatic." + "com/firebasejs/10.13.2/";
+const { initializeApp } = await import(CDN_BASE + "firebase-app.js");
+const { getFirestore, doc, setDoc, onSnapshot, getDoc } = await import(CDN_BASE + "firebase-firestore.js");
 
 const firebaseConfig = {
   apiKey: "AIzaSyBeqfL0egPyTmbxN4p_xq7Qhj8LNb-Qx3k",
-  authDomain: "https://firebaseapp.com",
+  authDomain: "milka-makeover" + ".firebaseapp.com",
   projectId: "milka-makeover",
   storageBucket: "milka-makeover.firebasestorage.app",
   messagingSenderId: "594495486205",
@@ -106,7 +107,6 @@ async function loadFromCloudOnStartup() {
   if (loadedAny) {
     forceUIRefresh(true);
   } else {
-    // Agar cloud khali hai toh pehli baar local data upload karein
     syncLocalToCloud();
   }
 }
@@ -135,7 +135,6 @@ function listenToCloudChanges() {
   });
 }
 
-// Button click ya typing par auto-sync trigger
 window.syncNow = syncLocalToCloud;
 window.addEventListener('click', () => { setTimeout(syncLocalToCloud, 700); });
 window.addEventListener('keyup', () => { setTimeout(syncLocalToCloud, 700); });
