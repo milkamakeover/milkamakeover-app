@@ -13739,26 +13739,120 @@ let editBookingId = null;
 function editBooking(id) {
   const b = D.bookings.find(x=>x.id===id);
   if (!b) return;
+
   editBookingId = id;
+
   document.getElementById("eb_clientName").value = b.clientName||"";
   document.getElementById("eb_clientPhone").value = b.clientPhone||"";
-  document.getElementById("eb_service").value = b.service||"";
-  document.getElementById("eb_staff").innerHTML = D.staff.map(s=>`<option value="${s.name}" ${s.name===b.staff?"selected":""}>${s.name}</option>`).join("");
   document.getElementById("eb_date").value = b.date||today();
   document.getElementById("eb_amount").value = b.amount;
   document.getElementById("eb_payment").value = b.payment||"Cash";
   document.getElementById("eb_status").value = b.status||"completed";
   document.getElementById("eb_notes").value = b.notes||"";
+
+  const oldServices = b.serviceDetails?.length
+    ? b.serviceDetails
+    : (b.service||"").split(",").map(name=>({
+        name:name.trim(),
+        price:0,
+        staffList:(b.staff||"").split(",").map(x=>x.trim()).filter(Boolean)
+      }));
+
+  const serviceInput = document.getElementById("eb_service");
+  const staffInput = document.getElementById("eb_staff");
+  serviceInput.parentElement.style.display = "none";
+  staffInput.parentElement.style.display = "none";
+
+  let area = document.getElementById("eb_serviceRows");
+  if (!area) {
+    area = document.createElement("div");
+    area.id = "eb_serviceRows";
+    serviceInput.parentElement.after(area);
+  }
+
+  area.innerHTML = `<h4>Services & Assigned Staff</h4>` +
+    oldServices.map((s,i)=>`
+      <div style="border:1px solid #eadbd0;padding:12px;border-radius:10px;margin:8px 0">
+        <strong>${i+1}. ${s.name}</strong>
+        <div style="margin-top:8px">
+          <label>Service Amount (₹)</label>
+          <input class="form-input eb-row-price" type="number" min="0" value="${Number(s.price)||0}">
+        </div>
+        <div style="margin-top:8px">
+          <label>Staff</label>
+          <select class="form-input eb-row-staff">
+            ${D.staff.map(st=>`<option value="${st.name}" ${(s.staffList||[]).includes(st.name)?"selected":""}>${st.name}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+    `).join("");
+
+  area.querySelectorAll(".eb-row-price").forEach(el=>{
+    el.addEventListener("input",()=>{
+      document.getElementById("eb_amount").value =
+        [...area.querySelectorAll(".eb-row-price")].reduce((n,x)=>n+(Number(x.value)||0),0);
+    });
+  });
+
+  if (!b.serviceDetails?.length) {
+    document.getElementById("eb_amount").value = b.amount;
+  }
+
   document.getElementById("editBookingModal").classList.add("open");
 }
-
 function saveEditBooking() {
   const b = D.bookings.find(x=>x.id===editBookingId);
   if (!b) return;
-  const newService = document.getElementById("eb_service").value.trim();
-  const newAmount = Number(document.getElementById("eb_amount").value);
-  if (!newService || !newAmount) { toast("Service and Amount are required!","error"); return; }
 
+  const area = document.getElementById("eb_serviceRows");
+  const rows = [...area.querySelectorAll(".eb-row-price")];
+  const staffRows = [...area.querySelectorAll(".eb-row-staff")];
+
+  const serviceDetails = (b.serviceDetails?.length ? b.serviceDetails :
+    (b.service||"").split(",").map(name=>({name:name.trim()})))
+    .map((s,i)=>({
+      name:s.name,
+      price:Number(rows[i]?.value)||0,
+      staffList:staffRows[i]?.value ? [staffRows[i].value] : []
+    }));
+
+  const newAmount = serviceDetails.reduce((n,s)=>n+s.price,0);
+  if (!serviceDetails.length || newAmount<=0) {
+    toast("Service and Amount are required!","error");
+    return;
+  }
+
+  const oldAmount = Number(b.amount)||0;
+  const oldStatus = b.status;
+  const oldPhone = b.clientPhone;
+
+  b.clientName = document.getElementById("eb_clientName").value.trim() || "Walk-in Customer";
+  b.clientPhone = document.getElementById("eb_clientPhone").value.trim();
+  b.serviceDetails = serviceDetails;
+  b.service = serviceDetails.map(s=>s.name).join(", ");
+  b.staff = [...new Set(serviceDetails.flatMap(s=>s.staffList))].join(", ");
+  b.date = document.getElementById("eb_date").value;
+  b.amount = newAmount;
+  b.serviceAmount = newAmount;
+  b.payment = document.getElementById("eb_payment").value;
+  b.status = document.getElementById("eb_status").value;
+  b.notes = document.getElementById("eb_notes").value;
+
+  if (oldStatus==="completed" && oldPhone) {
+    const c = D.clients.find(x=>x.phone===oldPhone);
+    if (c) c.totalSpent = Math.max(0,Number(c.totalSpent||0)-oldAmount);
+  }
+
+  if (b.status==="completed" && b.clientPhone) {
+    const c = D.clients.find(x=>x.phone===b.clientPhone);
+    if (c) c.totalSpent = Number(c.totalSpent||0)+newAmount;
+  }
+
+  saveData();
+  closeModal("editBookingModal");
+  renderAll();
+  toast("✅ Entry updated!");
+}
   const oldAmount = Number(b.amount);
   const oldStatus = b.status;
   const oldPhone = b.clientPhone;
@@ -15307,9 +15401,54 @@ function saveBooking(status) {
   if (bkServices.length===0) { toast("Please add at least one service!","error"); return; }
   const date = document.getElementById("b_date").value;
   if (status !== "completed" && date < today()) {
-    const proceed = confirm("This is a past-dated entry. \"Save\" won't record payment details.\n\nUse \"Checkout\" instead to log the payment mode properly for accurate accounting.\n\nSave anyway without payment?");
-    if (!proceed) return;
+    if (!confirm("This is a past-dated entry. Save anyway without payment?")) return;
   }
+
+  const name = document.getElementById("b_name").value.trim() || "Walk-in Customer";
+  const phone = document.getElementById("b_phone").value.trim();
+  const time = document.getElementById("b_time").value;
+  const serviceDetails = bkServices.map(s => ({
+    name: s.name,
+    price: Number(s.price)||0,
+    staffList: [...(s.staffList||[])]
+  }));
+  const serviceNames = serviceDetails.map(s=>s.name).join(", ");
+  const amount = serviceDetails.reduce((a,s)=>a+s.price,0);
+  const staffNames = [...new Set(serviceDetails.flatMap(s=>s.staffList))].join(", ");
+  const type = date===today() ? "walkin" : "booking";
+
+  const hasBalance = status==="completed" && document.getElementById("b_hasBalance").checked;
+  const amountPaid = hasBalance ? Number(document.getElementById("b_amountPaid").value)||0 : amount;
+  const balanceDue = hasBalance ? Math.max(0, amount - amountPaid) : 0;
+
+  const b = {
+    id: Date.now(),
+    clientName: name,
+    clientPhone: phone,
+    service: serviceNames,
+    serviceDetails,
+    staff: staffNames,
+    date, time, amount,
+    amountPaid,
+    balanceDue,
+    balanceStatus: balanceDue>0 ? "pending" : "none",
+    balancePaidDate: "",
+    payment: document.getElementById("b_payment").value,
+    notes: document.getElementById("b_notes").value,
+    status: status || (type==="walkin" ? "in-progress" : "confirmed"),
+    type
+  };
+
+  D.bookings.push(b);
+  if (phone && !D.clients.find(c=>c.phone===phone)) {
+    D.clients.push({id:Date.now()+1,name:b.clientName,phone,email:"",birthday:"",visits:0,totalSpent:0,lastVisit:b.date,notes:""});
+  }
+
+  saveData(); closeModal("bookingModal"); renderAll();
+  toast(status==="completed" ? "✅ Checkout complete!" : "✅ Entry saved!");
+  if (status==="completed" && confirm("Print bill for the customer?")) generateReceipt(b.id);
+  if (status==="completed" && isAutoFeedbackOn() && b.clientPhone) setTimeout(()=>waFeedbackBooking(b.id),300);
+}
   const name = document.getElementById("b_name").value.trim() || "Walk-in Customer";
   const phone = document.getElementById("b_phone").value.trim();
   const time = document.getElementById("b_time").value;
