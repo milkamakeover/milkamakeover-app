@@ -13853,35 +13853,7 @@ function saveEditBooking() {
   renderAll();
   toast("✅ Entry updated!");
 }
-  const oldAmount = Number(b.amount);
-  const oldStatus = b.status;
-  const oldPhone = b.clientPhone;
-
-  b.clientName = document.getElementById("eb_clientName").value.trim() || "Walk-in Customer";
-  b.clientPhone = document.getElementById("eb_clientPhone").value.trim();
-  b.service = newService;
-  b.staff = document.getElementById("eb_staff").value;
-  b.date = document.getElementById("eb_date").value;
-  b.amount = newAmount;
-  b.payment = document.getElementById("eb_payment").value;
-  b.status = document.getElementById("eb_status").value;
-  b.notes = document.getElementById("eb_notes").value;
-
-  // Keep the linked client's totalSpent accurate: undo the old completed amount
-  // (from whichever phone it was under) and re-apply the new one if still completed.
-  if (oldStatus==="completed" && oldPhone) {
-    const oldClient = D.clients.find(c=>c.phone===oldPhone);
-    if (oldClient) oldClient.totalSpent = Math.max(0, Number(oldClient.totalSpent) - oldAmount);
-  }
-  if (b.status==="completed" && b.clientPhone) {
-    const newClient = D.clients.find(c=>c.phone===b.clientPhone);
-    if (newClient) newClient.totalSpent = Number(newClient.totalSpent) + newAmount;
-  }
-
-  saveData(); closeModal("editBookingModal"); renderAll();
-  toast("✅ Entry updated!");
-}
-
+  
 // ==================== INVENTORY ====================
 function renderInventory() {
   const low = D.inventory.filter(i=>i.stock<=i.minStock);
