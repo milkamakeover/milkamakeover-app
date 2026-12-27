@@ -16373,5 +16373,237 @@ if(bdays.length) {
 </script>
 <script type="module" src="app.js"></script>
 <script src="app1.js"></script>
+  <script>
+(function(){
+
+const el = id => document.getElementById(id);
+
+function staffOptions(){
+  return '<option value="">Select Staff</option>' +
+    (D.staff || []).map((s,i)=>{
+      const o = document.createElement("option");
+      o.value = s.name;
+      o.textContent = s.name;
+      return o.outerHTML;
+    }).join("");
+}
+
+function staffFields(){
+  const modal = el("sellProductModal");
+  if(!modal || el("psStaffBox")) return;
+
+  const box = document.createElement("div");
+  box.id = "psStaffBox";
+  box.innerHTML = `
+    <div class="form-group">
+      <label class="form-label">Selling Staff</label>
+      <select class="form-input" id="psStaff">
+        ${staffOptions()}
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Commission %</label>
+      <input class="form-input" type="number"
+        id="psRate" min="0" max="100"
+        step="0.1" value="0">
+    </div>
+  `;
+
+  el("sp_payment").parentElement.after(box);
+}
+
+const oldOpen = openSellModal;
+openSellModal = function(...args){
+  oldOpen.apply(this,args);
+  staffFields();
+  if(el("psStaff")) {
+    el("psStaff").innerHTML = staffOptions();
+    el("psStaff").value = "";
+    el("psRate").value = 0;
+  }
+};
+
+const oldConfirm = confirmSellProduct;
+confirmSellProduct = function(...args){
+  const staff = el("psStaff")?.value || "";
+  const rate = Number(el("psRate")?.value || 0);
+
+  if(!staff){
+    toast("Please select staff!", "error");
+    return;
+  }
+
+  if(!Number.isFinite(rate) || rate < 0 || rate > 100){
+    toast("Invalid commission percentage!", "error");
+    return;
+  }
+
+  const before = D.productSales.length;
+  oldConfirm.apply(this,args);
+
+  if(D.productSales.length > before){
+    const sale = D.productSales[D.productSales.length-1];
+    sale.staff = staff;
+    sale.commissionRate = rate;
+    sale.commission = Math.round(
+      Number(sale.amount || 0) * rate
+    ) / 100;
+    saveData();
+  }
+};
+
+window.editProductSaleStaff = function(id){
+  const sale = D.productSales.find(
+    s => String(s.id) === String(id)
+  );
+  if(!sale) return;
+
+  const name = prompt(
+    "Staff name exactly as in Team:\n" +
+    D.staff.map(s=>s.name).join(", "),
+    sale.staff || ""
+  );
+
+  if(name === null) return;
+
+  const staff = D.staff.find(
+    s => s.name.toLowerCase() === name.trim().toLowerCase()
+  );
+
+  if(!staff){
+    toast("Staff not found!", "error");
+    return;
+  }
+
+  const input = prompt(
+    "Commission percentage:",
+    String(sale.commissionRate || 0)
+  );
+
+  if(input === null) return;
+
+  const rate = Number(input);
+  if(input.trim()==="" || !Number.isFinite(rate)
+    || rate<0 || rate>100){
+    toast("Invalid commission!", "error");
+    return;
+  }
+
+  sale.staff = staff.name;
+  sale.commissionRate = rate;
+  sale.commission = Math.round(
+    Number(sale.amount || 0)*rate
+  )/100;
+
+  saveData();
+  toast("Staff and commission updated!");
+  viewProductSales(sale.productId);
+};
+
+const oldView = viewProductSales;
+viewProductSales = function(productId){
+  oldView(productId);
+
+  const body = el("productSalesBody");
+  if(!body) return;
+
+  const sales = D.productSales.filter(
+    s => s.productId === productId
+  ).sort((a,b)=>b.date.localeCompare(a.date));
+
+  const section = document.createElement("div");
+  section.style.marginTop = "15px";
+
+  const heading = document.createElement("h4");
+  heading.textContent = "Staff & Commission";
+  section.appendChild(heading);
+
+  sales.forEach(s=>{
+    const row = document.createElement("div");
+    row.style.cssText =
+      "padding:10px;border-bottom:1px solid #ddd";
+
+    const info = document.createElement("div");
+    info.textContent =
+      s.date + " | " + (s.clientName || "Walk-in") +
+      " | " + (s.staff || "Not assigned") +
+      " | Commission: " + fmtMoney(s.commission || 0);
+
+    const btn = document.createElement("button");
+    btn.className = "btn btn-sm btn-blue";
+    btn.textContent = "Edit Staff / Commission";
+    btn.onclick = ()=>editProductSaleStaff(s.id);
+
+    row.append(info,btn);
+    section.appendChild(row);
+  });
+
+  body.appendChild(section);
+};
+
+function renderStaffRetail(){
+  const tab = el("tab-erp");
+  if(!tab) return;
+
+  let panel = el("erpRetailCommission");
+  if(!panel){
+    panel = document.createElement("div");
+    panel.id = "erpRetailCommission";
+    panel.className = "card";
+    tab.appendChild(panel);
+  }
+
+  const f = dateFilters.erp;
+  const [start,end] = computeDateRange(
+    f.preset,f.from,f.to
+  );
+
+  const sales = (D.productSales || []).filter(
+    s=>inRange(s.date,start,end)
+  );
+
+  panel.innerHTML = "<h3>Product Staff Commission</h3>";
+
+  const names = [...new Set(
+    sales.map(s=>s.staff || "Unassigned")
+  )];
+
+  names.forEach(name=>{
+    const list = sales.filter(
+      s=>(s.staff || "Unassigned")===name
+    );
+
+    const revenue = list.reduce(
+      (n,s)=>n+Number(s.amount || 0),0
+    );
+
+    const commission = list.reduce(
+      (n,s)=>n+Number(s.commission || 0),0
+    );
+
+    const row = document.createElement("div");
+    row.style.cssText =
+      "padding:12px;border-bottom:1px solid #ddd";
+
+    row.textContent =
+      name + " | Sales: " + fmtMoney(revenue) +
+      " | Commission: " + fmtMoney(commission);
+
+    panel.appendChild(row);
+  });
+
+  if(!sales.length){
+    panel.append("No product sales in selected date range.");
+  }
+}
+
+const oldERP = renderERP;
+renderERP = function(...args){
+  oldERP.apply(this,args);
+  renderStaffRetail();
+};
+
+})();
+</script>
 </body>
 </html>
