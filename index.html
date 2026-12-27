@@ -14243,96 +14243,681 @@ function togglePurchaseFilterPanel() {
 }
 
 function renderERP() {
+  const $ = id => document.getElementById(id);
+
+  const esc = v => String(v ?? "").replace(
+    /[&<>"']/g,
+    c => ({
+      "&":"&amp;",
+      "<":"&lt;",
+      ">":"&gt;",
+      '"':"&quot;",
+      "'":"&#39;"
+    })[c]
+  );
+
+  const num = v => Number(v) || 0;
+  const money = v => fmtMoney(num(v));
+
   const f = dateFilters.erp;
-  const [start, end] = computeDateRange(f.preset, f.from, f.to);
-  document.getElementById("erpFilterLabel").textContent = dateFilterLabel(f.preset, f.from, f.to);
+  const [start,end] = computeDateRange(
+    f.preset,f.from,f.to
+  );
 
-  const filteredBookings = D.bookings.filter(b=>inRange(b.date, start, end));
-  const filteredExpenses = D.expenses.filter(e=>inRange(e.date, start, end));
+  $("erpFilterLabel").textContent =
+    dateFilterLabel(f.preset,f.from,f.to);
 
-  const totalRev = filteredBookings.filter(b=>b.status==="completed").reduce((s,b)=>s+Number(b.amount),0);
-  const totalExp = filteredExpenses.reduce((s,e)=>s+Number(e.amount),0);
-  const profit = totalRev - totalExp;
-  const invVal = D.inventory.reduce((s,i)=>s+i.stock*i.price,0);
+  const bookings = D.bookings || [];
+  const products = D.productSales || [];
+  const expenses = D.expenses || [];
 
-  document.getElementById("erpStats").innerHTML = `
-    <div class="stat-card" style="border-top-color:#4caf50;">
-      <div style="font-size:12px;color:#8b6f5e;">💰 Total Revenue</div>
-      <div style="font-size:22px;font-weight:800;font-family:'Playfair Display',serif;">${fmtMoney(totalRev)}</div>
+  window.milkaERPFilters =
+    window.milkaERPFilters || {
+      staff:"",
+      client:"",
+      payment:"",
+      status:"",
+      type:""
+    };
+
+  const filters = window.milkaERPFilters;
+
+  const staffList = b =>
+    [...new Set(
+      String(b.staff || "")
+        .split(",")
+        .map(s=>s.trim())
+        .filter(Boolean)
+    )];
+
+  const allStaff = [...new Set(
+    bookings.flatMap(staffList)
+  )].sort();
+
+  const allClients = [...new Set([
+    ...bookings.map(b=>b.clientName),
+    ...products.map(p=>p.clientName)
+  ].filter(Boolean))].sort();
+
+  const allPayments = [...new Set([
+    ...bookings.map(b=>b.payment),
+    ...products.map(p=>p.payment)
+  ].filter(Boolean))].sort();
+
+  function options(list,selected) {
+    return '<option value="">All</option>' +
+      list.map(v=>`
+        <option value="${esc(v)}"
+          ${v===selected?"selected":""}>
+          ${esc(v)}
+        </option>
+      `).join("");
+  }
+
+  function selectField(label,key,list) {
+    return `
+      <div>
+        <label>${label}</label>
+        <select class="form-input"
+          id="milkaERP_${key}">
+          ${options(list,filters[key])}
+        </select>
+      </div>
+    `;
+  }
+
+  let panel = $("milkaERPFilters");
+
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.id = "milkaERPFilters";
+    panel.className = "card";
+    panel.style.marginBottom = "16px";
+    $("erpStats").before(panel);
+  }
+
+  panel.innerHTML = `
+    <h3 style="margin-bottom:14px;">
+      🔍 Smart ERP Filters
+    </h3>
+
+    <div style="
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+      gap:12px;
+    ">
+
+      ${selectField("Staff","staff",allStaff)}
+      ${selectField("Client","client",allClients)}
+      ${selectField("Payment Mode","payment",allPayments)}
+
+      <div>
+        <label>Sale Type</label>
+        <select class="form-input" id="milkaERP_type">
+          <option value="">All Sales</option>
+          <option value="service"
+            ${filters.type==="service"?"selected":""}>
+            Service
+          </option>
+          <option value="product"
+            ${filters.type==="product"?"selected":""}>
+            Product
+          </option>
+        </select>
+      </div>
+
+      <div>
+        <label>Payment Status</label>
+        <select class="form-input" id="milkaERP_status">
+          <option value="">All</option>
+          <option value="paid"
+            ${filters.status==="paid"?"selected":""}>
+            Paid
+          </option>
+          <option value="partial"
+            ${filters.status==="partial"?"selected":""}>
+            Partially Paid
+          </option>
+          <option value="pending"
+            ${filters.status==="pending"?"selected":""}>
+            Pending
+          </option>
+        </select>
+      </div>
+
     </div>
-    <div class="stat-card" style="border-top-color:#f44336;">
-      <div style="font-size:12px;color:#8b6f5e;">💸 Total Expenses</div>
-      <div style="font-size:22px;font-weight:800;font-family:'Playfair Display',serif;">${fmtMoney(totalExp)}</div>
-    </div>
-    <div class="stat-card" style="border-top-color:${profit>=0?"#2196f3":"#f44336"};">
-      <div style="font-size:12px;color:#8b6f5e;">📈 Net Profit</div>
-      <div style="font-size:22px;font-weight:800;font-family:'Playfair Display',serif;color:${profit>=0?"#1565c0":"#c62828"};">${fmtMoney(profit)}</div>
-    </div>
-    <div class="stat-card" style="border-top-color:#9c27b0;">
-      <div style="font-size:12px;color:#8b6f5e;">📦 Inventory Value</div>
-      <div style="font-size:22px;font-weight:800;font-family:'Playfair Display',serif;">${fmtMoney(invVal)}</div>
+
+    <div style="
+      display:flex;
+      gap:8px;
+      flex-wrap:wrap;
+      margin-top:14px;
+    ">
+      <button class="btn btn-gray btn-sm"
+        id="milkaERPReset">
+        Reset Filters
+      </button>
+
+      <button class="btn btn-green btn-sm"
+        id="milkaERPExport">
+        📥 Excel CSV
+      </button>
+
+      <button class="btn btn-blue btn-sm"
+        id="milkaERPPrint">
+        🖨 Print Report
+      </button>
     </div>
   `;
 
-  // Expenses
-  document.getElementById("expenseList").innerHTML = filteredExpenses.map(e=>`
-    <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--light);font-size:13px;">
-      <div><div style="font-weight:600;">${e.name}</div><div style="color:#8b6f5e;font-size:11px;">${e.date} • ${e.category}</div></div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <span style="font-weight:700;color:#c62828;">${fmtMoney(e.amount)}</span>
-        <button onclick="deleteExpense(${e.id})" style="border:none;background:none;cursor:pointer;color:#f44336;font-size:14px;">✕</button>
+  ["staff","client","payment","status","type"]
+    .forEach(key=>{
+      $("milkaERP_"+key).onchange = function() {
+        filters[key] = this.value;
+        renderERP();
+      };
+    });
+
+  $("milkaERPReset").onclick = function() {
+    Object.keys(filters).forEach(k=>filters[k]="");
+    renderERP();
+  };
+
+  function paymentStatus(b) {
+    const due = num(b.balanceDue);
+
+    if (b.balanceStatus==="pending" && due>0) {
+      return num(b.amountPaid)>0
+        ? "partial" : "pending";
+    }
+
+    return "paid";
+  }
+
+  // SERVICE SALES
+
+  const serviceSales = bookings.filter(b=>{
+    if (b.status!=="completed") return false;
+    if (!inRange(b.date,start,end)) return false;
+
+    if (filters.type==="product") return false;
+
+    if (filters.staff &&
+      !staffList(b).includes(filters.staff))
+      return false;
+
+    if (filters.client &&
+      b.clientName!==filters.client)
+      return false;
+
+    if (filters.payment &&
+      b.payment!==filters.payment)
+      return false;
+
+    if (filters.status &&
+      paymentStatus(b)!==filters.status)
+      return false;
+
+    return true;
+  });
+
+  // PRODUCT SALES
+
+  const productSales = products.filter(p=>{
+    if (!inRange(p.date,start,end)) return false;
+
+    if (filters.type==="service") return false;
+
+    // Existing product records have no staff field.
+    if (filters.staff) return false;
+
+    if (filters.client &&
+      p.clientName!==filters.client)
+      return false;
+
+    if (filters.payment &&
+      p.payment!==filters.payment)
+      return false;
+
+    // Existing product sales are recorded as paid.
+    if (filters.status &&
+      filters.status!=="paid")
+      return false;
+
+    return true;
+  });
+
+  const exp = expenses.filter(e=>
+    inRange(e.date,start,end)
+  );
+
+  const serviceRevenue = serviceSales.reduce(
+    (s,b)=>s+num(b.amount),0
+  );
+
+  const productRevenue = productSales.reduce(
+    (s,p)=>s+num(p.amount),0
+  );
+
+  const revenue = serviceRevenue+productRevenue;
+
+  const pending = serviceSales.reduce(
+    (s,b)=>s+(
+      b.balanceStatus==="pending"
+        ? num(b.balanceDue) : 0
+    ),0
+  );
+
+  const collected = revenue-pending;
+
+  const expense = exp.reduce(
+    (s,e)=>s+num(e.amount),0
+  );
+
+  const difference = revenue-expense;
+
+  const stockValue = (D.inventory || []).reduce(
+    (s,i)=>s+num(i.stock)*num(i.price),0
+  );
+
+  const units = productSales.reduce(
+    (s,p)=>s+num(p.qty),0
+  );
+
+  function stat(label,value,color) {
+    return `
+      <div class="stat-card"
+        style="border-top-color:${color};">
+        <div style="font-size:12px;color:#8b6f5e;">
+          ${label}
+        </div>
+        <div style="
+          font-size:22px;
+          font-weight:800;
+          color:${color};
+        ">
+          ${value}
+        </div>
+      </div>
+    `;
+  }
+
+  // BUSINESS SUMMARY
+
+  $("erpStats").innerHTML =
+    stat("💰 Total Sales",money(revenue),"#16834a")+
+    stat("💆 Service Sales",money(serviceRevenue),"#1565c0")+
+    stat("📦 Product Sales",money(productRevenue),"#7c3aed")+
+    stat("💳 Collected",money(collected),"#16834a")+
+    stat("⏳ Pending",money(pending),"#d97706")+
+    stat("💸 Expenses",money(expense),"#c62828")+
+    stat("📈 Sales - Expenses",money(difference),
+      difference>=0?"#16834a":"#c62828")+
+    stat("🧾 Completed Bookings",serviceSales.length,"#7c3aed")+
+    stat("📦 Units Sold",units,"#8b5e34")+
+    stat("📊 Stock Retail Value",money(stockValue),"#8b5e34");
+
+  const staffMap = new Map();
+  const serviceMap = new Map();
+  const productMap = new Map();
+  const clientMap = new Map();
+  const paymentMap = new Map();
+
+  function add(map,key,amount,count=1) {
+    const name = key || "Unknown";
+    const item = map.get(name) || {
+      count:0,
+      amount:0
+    };
+
+    item.count += count;
+    item.amount += amount;
+    map.set(name,item);
+  }
+
+  // SERVICE AND STAFF REPORT
+
+  serviceSales.forEach(b=>{
+    const details =
+      Array.isArray(b.serviceDetails) &&
+      b.serviceDetails.length
+        ? b.serviceDetails
+        : [{
+            name:b.service || "Service",
+            price:num(b.amount),
+            staffList:staffList(b)
+          }];
+
+    details.forEach(s=>{
+      const price = num(s.price);
+
+      add(serviceMap,s.name || "Service",price);
+
+      const staff = [...new Set(
+        (s.staffList || [])
+          .map(x=>String(x).trim())
+          .filter(Boolean)
+      )];
+
+      if (staff.length) {
+        staff.forEach(name=>{
+          add(staffMap,name,price/staff.length);
+        });
+      }
+    });
+
+    add(clientMap,b.clientName,num(b.amount));
+
+    add(paymentMap,b.payment,
+      b.balanceStatus==="pending"
+        ? num(b.amount)-num(b.balanceDue)
+        : num(b.amount)
+    );
+  });
+
+  // PRODUCT REPORT
+
+  productSales.forEach(p=>{
+    add(productMap,p.productName,num(p.amount),num(p.qty));
+    add(clientMap,p.clientName,num(p.amount));
+    add(paymentMap,p.payment,num(p.amount));
+  });
+
+  function table(map,first,second,third) {
+    const rows = [...map.entries()]
+      .sort((a,b)=>b[1].amount-a[1].amount);
+
+    if (!rows.length) {
+      return `
+        <p style="padding:14px;color:#888;">
+          No records found.
+        </p>
+      `;
+    }
+
+    return `
+      <div class="table-wrap">
+        <table style="width:100%;">
+          <thead>
+            <tr>
+              <th>${first}</th>
+              <th>${second}</th>
+              <th>${third}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(([name,v])=>`
+              <tr>
+                <td>${esc(name)}</td>
+                <td>${v.count}</td>
+                <td style="font-weight:700;">
+                  ${money(v.amount)}
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  // EXTRA REPORT PANELS
+
+  let extra = $("milkaERPExtra");
+
+  if (!extra) {
+    extra = document.createElement("div");
+    extra.id = "milkaERPExtra";
+    extra.style.marginBottom = "16px";
+    $("erpStats").after(extra);
+  }
+
+  extra.innerHTML = `
+    <div class="card" style="margin-bottom:14px;">
+      <h3>👨‍💼 Staff Performance</h3>
+
+      ${table(staffMap,"Staff","Services","Revenue")}
+
+      <small style="color:#888;">
+        Shared service revenue is divided equally
+        among assigned staff.
+      </small>
+    </div>
+
+    <div class="card" style="margin-bottom:14px;">
+      <h3>📦 Product Sales Report</h3>
+
+      ${table(productMap,"Product","Qty","Sales")}
+    </div>
+
+    <div class="card" style="margin-bottom:14px;">
+      <h3>💳 Payment Collection</h3>
+
+      ${table(paymentMap,"Payment Mode","Entries","Collected")}
+    </div>
+  `;
+
+  // EXPENSE REPORT
+
+  $("expenseList").innerHTML =
+    exp.map(e=>`
+      <div style="
+        display:flex;
+        justify-content:space-between;
+        padding:10px 0;
+        border-bottom:1px solid var(--light);
+      ">
+        <div>
+          <strong>${esc(e.name)}</strong>
+          <div style="font-size:12px;color:#888;">
+            ${esc(e.date)} • ${esc(e.category)}
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;">
+          <strong style="color:#c62828;">
+            ${money(e.amount)}
+          </strong>
+
+          <button onclick="deleteExpense(${Number(e.id)})"
+            style="border:0;background:none;color:red;cursor:pointer;">
+            ✕
+          </button>
+        </div>
+      </div>
+    `).join("")+
+    `
+      <div style="text-align:right;padding-top:12px;font-weight:700;">
+        Total: ${money(expense)}
+      </div>
+    `;
+
+  // SERVICE REPORT
+
+  $("serviceRevenue").innerHTML =
+    table(serviceMap,"Service","Count","Revenue");
+
+  // CLIENT REPORT
+
+  $("clientReport").innerHTML = `
+    <thead>
+      <tr>
+        <th>Client</th>
+        <th>Entries</th>
+        <th>Total Sales</th>
+        <th>Average</th>
+      </tr>
+    </thead>
+
+    <tbody>
+      ${[...clientMap.entries()]
+        .sort((a,b)=>b[1].amount-a[1].amount)
+        .map(([name,v])=>`
+          <tr>
+            <td>${esc(name)}</td>
+            <td>${v.count}</td>
+            <td>${money(v.amount)}</td>
+            <td>${money(v.amount/v.count)}</td>
+          </tr>
+        `).join("")}
+    </tbody>
+  `;
+
+  // SALES MINUS EXPENSES
+
+  $("plReport").innerHTML = `
+    <div style="padding:14px;background:#e8f5e9;border-radius:12px;">
+      <strong>Service Revenue</strong>
+      <div>${money(serviceRevenue)}</div>
+
+      <strong>Product Revenue</strong>
+      <div>${money(productRevenue)}</div>
+
+      <hr>
+
+      <strong>Total Sales</strong>
+      <div style="font-size:24px;font-weight:800;">
+        ${money(revenue)}
       </div>
     </div>
-  `).join("") + `<div style="padding-top:10px;font-weight:700;text-align:right;color:#c62828;">Total: ${fmtMoney(totalExp)}</div>`;
 
-  // Service Revenue
-  document.getElementById("serviceRevenue").innerHTML = D.services.map(s=>{
-    const cnt = filteredBookings.filter(b=>b.service===s.name&&b.status==="completed").length;
-    const rev = cnt*s.price;
-    return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--light);font-size:13px;">
-      <div><div style="font-weight:600;">${s.name}</div><div style="color:#8b6f5e;font-size:11px;">${cnt} bookings</div></div>
-      <div style="font-weight:700;color:#4caf50;">${fmtMoney(rev)}</div>
-    </div>`;
-  }).join("");
-
-  // Client Report
-  const sorted = [...D.clients].sort((a,b)=>b.totalSpent-a.totalSpent);
-  document.getElementById("clientReport").innerHTML = `
-    <thead><tr><th>Client</th><th>Phone</th><th>Visits</th><th>Total Spent</th><th>Avg/Visit</th><th>Last Visit</th><th>WA</th></tr></thead>
-    <tbody>${sorted.map(c=>`<tr>
-      <td style="font-weight:600;">${c.name}</td>
-      <td style="color:#8b6f5e;">${c.phone}</td>
-      <td>${c.visits}</td>
-      <td style="font-weight:700;color:var(--rose);">${fmtMoney(c.totalSpent)}</td>
-      <td>${fmtMoney(c.visits>0?Math.round(c.totalSpent/c.visits):0)}</td>
-      <td style="color:#8b6f5e;">${fmt(c.lastVisit)}</td>
-      <td><button class="btn btn-sm btn-green" onclick="waPlainClient(${c.id})">📲</button></td>
-    </tr>`).join("")}</tbody>`;
-
-  // P&L
-  document.getElementById("plReport").innerHTML = `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-      <div style="background:#e8f5e9;border-radius:10px;padding:14px;">
-        <div style="font-weight:700;color:#2e7d32;margin-bottom:8px;">📥 Income</div>
-        ${D.services.map(s=>{
-          const cnt=D.bookings.filter(b=>b.service===s.name&&b.status==="completed").length;
-          if(!cnt) return "";
-          return `<div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;"><span>${s.name}</span><span style="font-weight:600;">${fmtMoney(cnt*s.price)}</span></div>`;
-        }).join("")}
-        <div style="border-top:2px solid #a5d6a7;margin-top:8px;padding-top:8px;font-weight:800;display:flex;justify-content:space-between;">Total <span>${fmtMoney(totalRev)}</span></div>
-      </div>
-      <div style="background:#ffebee;border-radius:10px;padding:14px;">
-        <div style="font-weight:700;color:#c62828;margin-bottom:8px;">📤 Expenses</div>
-        ${D.expenses.map(e=>`<div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;"><span>${e.name}</span><span style="font-weight:600;">${fmtMoney(e.amount)}</span></div>`).join("")}
-        <div style="border-top:2px solid #ef9a9a;margin-top:8px;padding-top:8px;font-weight:800;display:flex;justify-content:space-between;">Total <span>${fmtMoney(totalExp)}</span></div>
+    <div style="
+      padding:14px;
+      background:#ffebee;
+      border-radius:12px;
+      margin-top:10px;
+    ">
+      <strong>Total Expenses</strong>
+      <div style="font-size:24px;font-weight:800;">
+        ${money(expense)}
       </div>
     </div>
-    <div style="margin-top:14px;background:${profit>=0?"linear-gradient(135deg,#e8f5e9,#c8e6c9)":"linear-gradient(135deg,#ffebee,#ffcdd2)"};border-radius:10px;padding:16px;text-align:center;">
-      <div style="font-size:13px;color:#555;margin-bottom:4px;">${profit>=0?"🎉 Net Profit":"⚠️ Net Loss"}</div>
-      <div style="font-size:28px;font-weight:800;font-family:'Playfair Display',serif;color:${profit>=0?"#2e7d32":"#c62828"};">${fmtMoney(Math.abs(profit))}</div>
-    </div>`;
+
+    <div style="
+      padding:14px;
+      border:1px solid #ccc;
+      border-radius:12px;
+      margin-top:10px;
+    ">
+      <strong>Sales Minus Expenses</strong>
+
+      <div style="
+        font-size:26px;
+        font-weight:800;
+        color:${difference>=0?"#16834a":"#c62828"};
+      ">
+        ${money(difference)}
+      </div>
+
+      <small>
+        Product purchase cost and other unrecorded
+        costs are not included.
+      </small>
+    </div>
+  `;
+
+  // EXCEL CSV EXPORT
+
+  $("milkaERPExport").onclick = function() {
+    const rows = [
+      ["MILKA ERP BUSINESS REPORT"],
+      ["Period",dateFilterLabel(f.preset,f.from,f.to)],
+      [],
+      ["Summary","Amount"],
+      ["Service Sales",serviceRevenue],
+      ["Product Sales",productRevenue],
+      ["Total Sales",revenue],
+      ["Collected",collected],
+      ["Pending",pending],
+      ["Expenses",expense],
+      ["Sales Minus Expenses",difference],
+      [],
+      ["SERVICE SALES"],
+      ["Date","Client","Service","Staff","Amount","Payment","Status"]
+    ];
+
+    serviceSales.forEach(b=>rows.push([
+      b.date,b.clientName,b.service,b.staff,
+      num(b.amount),b.payment,paymentStatus(b)
+    ]));
+
+    rows.push(
+      [],
+      ["PRODUCT SALES"],
+      ["Date","Client","Product","Qty","Amount","Payment"]
+    );
+
+    productSales.forEach(p=>rows.push([
+      p.date,p.clientName,p.productName,
+      num(p.qty),num(p.amount),p.payment
+    ]));
+
+    rows.push([],["STAFF PERFORMANCE"]);
+    rows.push(["Staff","Services","Revenue"]);
+
+    staffMap.forEach((v,k)=>rows.push([
+      k,v.count,v.amount.toFixed(2)
+    ]));
+
+    rows.push([],["CLIENT REPORT"]);
+    rows.push(["Client","Entries","Sales"]);
+
+    clientMap.forEach((v,k)=>rows.push([
+      k,v.count,v.amount.toFixed(2)
+    ]));
+
+    rows.push([],["PAYMENT COLLECTION"]);
+    rows.push(["Mode","Entries","Collected"]);
+
+    paymentMap.forEach((v,k)=>rows.push([
+      k,v.count,v.amount.toFixed(2)
+    ]));
+
+    rows.push([],["EXPENSES"]);
+    rows.push(["Date","Name","Category","Amount"]);
+
+    exp.forEach(e=>rows.push([
+      e.date,e.name,e.category,num(e.amount)
+    ]));
+
+    const csv = rows.map(row=>
+      row.map(v=>{
+        let s = String(v ?? "");
+
+        if (/^[=+\-@\t\r]/.test(s)) s="'"+s;
+
+        return '"'+s.replace(/"/g,'""')+'"';
+      }).join(",")
+    ).join("\r\n");
+
+    const blob = new Blob(
+      ["\uFEFF"+csv],
+      {type:"text/csv;charset=utf-8;"}
+    );
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+
+    a.href = url;
+    a.download = "Milka_ERP_Report.csv";
+
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+
+  // PRINT REPORT
+
+  $("milkaERPPrint").onclick = function() {
+    window.print();
+  };
+
+  if (typeof renderBalanceLedger==="function") {
+    renderBalanceLedger();
+  }
 }
-
 function deleteExpense(id){ if(!confirm("Delete?")) return; D.expenses=D.expenses.filter(e=>e.id!==id); saveData(); renderERP(); toast("Deleted!","error"); }
 
 // ==================== PURCHASE LEDGER ====================
