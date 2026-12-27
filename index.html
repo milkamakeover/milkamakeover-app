@@ -15421,49 +15421,8 @@ function saveBooking(status) {
   if (status==="completed" && confirm("Print bill for the customer?")) generateReceipt(b.id);
   if (status==="completed" && isAutoFeedbackOn() && b.clientPhone) setTimeout(()=>waFeedbackBooking(b.id),300);
 }
-  const name = document.getElementById("b_name").value.trim() || "Walk-in Customer";
-  const phone = document.getElementById("b_phone").value.trim();
-  const time = document.getElementById("b_time").value;
-  const serviceNames = bkServices.map(s=>s.name).join(", ");
-  const amount = bkServices.reduce((a,s)=>a+s.price,0);
-  const staffNames = [...new Set(bkServices.flatMap(s=>s.staffList))].join(", ");
-  const type = date===today() ? "walkin" : "booking";
 
-  const hasBalance = status==="completed" && document.getElementById("b_hasBalance").checked;
-  const amountPaid = hasBalance ? Number(document.getElementById("b_amountPaid").value)||0 : amount;
-  const balanceDue = hasBalance ? Math.max(0, amount - amountPaid) : 0;
-
-  const b = {
-    id: Date.now(),
-    clientName: name,
-    clientPhone: phone,
-    service: serviceNames,
-    staff: staffNames,
-    date, time, amount,
-    amountPaid,
-    balanceDue,
-    balanceStatus: balanceDue>0 ? "pending" : "none",
-    balancePaidDate: "",
-    payment: document.getElementById("b_payment").value,
-    notes: document.getElementById("b_notes").value,
-    status: status || (type==="walkin" ? "in-progress" : "confirmed"),
-    type
-  };
-  D.bookings.push(b);
-  if (phone && !D.clients.find(c=>c.phone===phone)) {
-    D.clients.push({id:Date.now()+1,name:b.clientName,phone,email:"",birthday:"",visits:0,totalSpent:0,lastVisit:b.date,notes:""});
-  }
-  saveData(); closeModal("bookingModal"); renderAll();
-  toast(status==="completed" ? "✅ Checkout complete!" : "✅ Entry saved!");
-  if (status==="completed" && confirm("Print bill for the customer?")) {
-    generateReceipt(b.id);
-  }
-  if (status==="completed" && isAutoFeedbackOn() && b.clientPhone) {
-    setTimeout(()=>waFeedbackBooking(b.id), 300);
-  }
-}
-
-let pendingInventoryImage = "";
+  let pendingInventoryImage = "";
 let pendingInventoryImagePos = {x:50, y:50};
 function handleInventoryImage(input) {
   const file = input.files[0];
