@@ -1483,8 +1483,7 @@ body{padding-bottom:78px;}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
-// ==================== FIREBASE CLOUD SYNC ====================
-// Your web app's Firebase configuration
+// ==================== FIREBASE CLOUD SYNC (FREE-TIER FRIENDLY CHUNKS) ====================
 const firebaseConfig = {
   apiKey: "AIzaSyBeqfL0egPyTmbxN4p_xq7Qhj8LNb-Qx3k",
   authDomain: "milka-makeover.firebaseapp.com",
@@ -1494,108 +1493,65 @@ const firebaseConfig = {
   appId: "1:594495486205:web:73fd2f6ffada61e3ed6694",
   measurementId: "G-4GFFGP9HNK"
 };
-firebase.initializeApp(firebaseConfig);
+if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
 const cloudDb = firebase.firestore();
 const CLOUD_DOC = cloudDb.collection("salonData").doc("milkaData");
-let cloudSyncTimer = null;
-let cloudSyncInProgress = false;
-
+const CLOUD_PARTS = CLOUD_DOC.collection("parts");
+const CLOUD_PART_CHARS = 650000; // safely below Firestore's 1 MiB/document limit
+let cloudSyncTimer = null, cloudDirty = false, cloudWriteBusy = false;
+let cloudApplyingRemote = false;
 function cloudIndicator(state) {
-  // state: "saving" | "saved" | "error" | "loading"
   let el = document.getElementById("cloudSyncBadge");
-  if (!el) {
-    el = document.createElement("div");
-    el.id = "cloudSyncBadge";
-    el.style.cssText = "position:fixed;top:8px;right:10px;z-index:6000;font-size:10.5px;font-weight:700;padding:3px 9px;border-radius:20px;transition:opacity .3s;pointer-events:none;";
-    document.body.appendChild(el);
-  }
-  const map = {
-    saving: ["☁️ Syncing…", "rgba(255,193,7,.9)", "#5c3d00"],
-    saved:  ["☁️ Synced", "rgba(76,175,80,.9)", "#fff"],
-    error:  ["☁️ Sync failed", "rgba(244,67,54,.9)", "#fff"],
-    loading:["☁️ Loading…", "rgba(33,150,243,.9)", "#fff"]
-  };
-  const [text,bg,color] = map[state] || map.saved;
-  el.textContent = text;
-  el.style.background = bg;
-  el.style.color = color;
-  el.style.opacity = "1";
-  if (state === "saved") setTimeout(()=>{ if(el) el.style.opacity="0"; }, 1500);
+  if (!el) { el=document.createElement("div"); el.id="cloudSyncBadge"; el.style.cssText="position:fixed;top:8px;right:10px;z-index:6000;font-size:10.5px;font-weight:700;padding:3px 9px;border-radius:20px;pointer-events:none;"; document.body.appendChild(el); }
+  const m={saving:["☁️ Syncing…","#ffc107","#5c3d00"],saved:["☁️ Synced","#4caf50","#fff"],error:["☁️ Sync failed","#f44336","#fff"],loading:["☁️ Loading…","#2196f3","#fff"]};
+  const [t,b,c]=m[state]||m.saved; el.textContent=t; el.style.background=b; el.style.color=c;
 }
-
-// Push current D to Firestore. Short debounce so several rapid edits collapse into
-// one write, but short enough (and flushed on tab-hide) that closing the phone
-// right after an entry never loses data.
-let cloudDirty = false;
-function syncToCloud() {
-  cloudDirty = true;
-  clearTimeout(cloudSyncTimer);
-  cloudSyncTimer = setTimeout(flushCloudSync, 250);
-}
-async function flushCloudSync() {
-  clearTimeout(cloudSyncTimer);
-  if (!cloudDirty) return;
-  cloudDirty = false;
-  cloudIndicator("saving");
+function syncToCloud(){ if(cloudApplyingRemote)return; cloudDirty=true; clearTimeout(cloudSyncTimer); cloudSyncTimer=setTimeout(flushCloudSync,700); }
+async function flushCloudSync(){
+  clearTimeout(cloudSyncTimer); if(!cloudDirty||cloudWriteBusy)return; cloudDirty=false; cloudWriteBusy=true; cloudIndicator("saving");
   try {
-    await CLOUD_DOC.set({ payload: JSON.stringify(D), updatedAt: Date.now() });
+    const raw=JSON.stringify(D); const chunks=[];
+    for(let i=0;i<raw.length;i+=CLOUD_PART_CHARS) chunks.push(raw.slice(i,i+CLOUD_PART_CHARS));
+    const batch=cloudDb.batch();
+    chunks.forEach((payload,i)=>batch.set(CLOUD_PARTS.doc(String(i).padStart(5,"0")),{payload,index:i,updatedAt:Date.now()}));
+    batch.set(CLOUD_DOC,{format:"chunked-v1",chunkCount:chunks.length,updatedAt:Date.now(),payloadBytes:raw.length});
+    await batch.commit();
+    // Remove stale extra parts left by a previous larger save.
+    const old=await CLOUD_PARTS.get();
+    const stale=old.docs.filter(d=>Number(d.data().index)>=chunks.length);
+    for(let i=0;i<stale.length;i+=450){const b=cloudDb.batch();stale.slice(i,i+450).forEach(d=>b.delete(d.ref));await b.commit();}
     cloudIndicator("saved");
-  } catch (err) {
-    console.warn("Cloud sync failed:", err);
-    cloudIndicator("error");
-    cloudDirty = true; // retry next time something changes or app resumes
-  }
+  } catch(err){ console.warn("Cloud sync failed:",err); cloudIndicator("error"); cloudDirty=true; }
+  finally {cloudWriteBusy=false;if(cloudDirty)setTimeout(flushCloudSync,1200);}
 }
-// Flush immediately whenever the app is about to go to the background or close —
-// this is the moment mobile browsers most often kill pending timers.
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushCloudSync(); else loadFromCloudOnStartup(); });
-window.addEventListener("online", flushCloudSync);
-window.addEventListener("pagehide", flushCloudSync);
-window.addEventListener("beforeunload", flushCloudSync);
-
-// Pull latest data from Firestore on startup (used on a fresh device/browser)
-async function loadFromCloudOnStartup() {
-  try {
-    cloudIndicator("loading");
-    const snap = await CLOUD_DOC.get();
-    if (snap.exists) {
-      const cloud = JSON.parse(snap.data().payload);
-      const localRaw = localStorage.getItem("milkaData");
-      const localTime = localRaw ? Number(localStorage.getItem("milkaDataLocalTime")||0) : 0;
-      const cloudTime = snap.data().updatedAt || 0;
-      // Only overwrite local data if the cloud copy is newer than what we have locally
-      if (cloudTime > localTime) {
-        D = cloud;
-        saveDataLocalOnly();
-        renderAll();
-        updateHeaderDate();
-      }
+async function readCloudData(snap){
+  const meta=snap.data()||{};
+  if(meta.format!=="chunked-v1") return meta.payload ? JSON.parse(meta.payload) : null; // legacy single-document format
+  const parts=await CLOUD_PARTS.orderBy("index").get();
+  if(parts.size!==Number(meta.chunkCount)) throw new Error("Cloud data is incomplete; keeping local data safe.");
+  return JSON.parse(parts.docs.map(d=>d.data().payload||"").join(""));
+}
+async function loadFromCloudOnStartup(){
+  try{
+    cloudIndicator("loading"); const snap=await CLOUD_DOC.get();
+    if(snap.exists){const cloud=await readCloudData(snap);if(!cloud)return;
+      const localTime=Number(localStorage.getItem("milkaDataLocalTime")||0), cloudTime=Number(snap.data().updatedAt||0);
+      if(cloudTime>localTime){cloudApplyingRemote=true;D=cloud;saveDataLocalOnly();cloudApplyingRemote=false;renderAll();updateHeaderDate();}
+      // Automatically migrate the previous single-document payload on next successful save.
+      if(snap.data().format!=="chunked-v1") syncToCloud();
       cloudIndicator("saved");
-    } else {
-      // Nothing in the cloud yet — push whatever we have locally
-      syncToCloud();
-    }
-  } catch (err) {
-    console.warn("Cloud load failed (offline or blocked):", err);
-    cloudIndicator("error");
-  }
+    } else syncToCloud();
+  }catch(err){cloudApplyingRemote=false;console.warn("Cloud load failed:",err);cloudIndicator("error");}
 }
-
-// Keep everyone's screen live: re-render whenever another device updates the cloud doc
-CLOUD_DOC.onSnapshot(snap => {
-  if (!snap.exists || cloudSyncInProgress) return;
-  const cloudTime = snap.data().updatedAt || 0;
-  const localTime = Number(localStorage.getItem("milkaDataLocalTime")||0);
-  if (cloudTime > localTime + 1000) { // avoid reacting to our own just-made write
-    try {
-      D = JSON.parse(snap.data().payload);
-      saveDataLocalOnly();
-      renderAll();
-      updateHeaderDate();
-      toast("🔄 Data updated from another device");
-    } catch(e) { console.warn(e); }
-  }
+let lastCloudApplied=0;
+CLOUD_DOC.onSnapshot(async snap=>{
+  if(!snap.exists||cloudWriteBusy)return; const stamp=Number(snap.data().updatedAt||0);
+  if(stamp<=lastCloudApplied)return; lastCloudApplied=stamp;
+  const localTime=Number(localStorage.getItem("milkaDataLocalTime")||0);
+  if(stamp>localTime+1000){try{const cloud=await readCloudData(snap);if(!cloud)return;cloudApplyingRemote=true;D=cloud;saveDataLocalOnly();cloudApplyingRemote=false;renderAll();updateHeaderDate();toast("🔄 Data updated from another device");}catch(e){cloudApplyingRemote=false;console.warn("Cloud update could not be applied:",e);}}
 });
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")flushCloudSync();else loadFromCloudOnStartup();});
+window.addEventListener("online",flushCloudSync);window.addEventListener("pagehide",flushCloudSync);
 
 // ==================== DATA ====================
 const ICONS = {
@@ -13095,8 +13051,16 @@ function loadData() {
 }
 
 function saveDataLocalOnly() {
-  localStorage.setItem("milkaData", JSON.stringify(D));
-  localStorage.setItem("milkaDataLocalTime", String(Date.now()));
+  try {
+    localStorage.setItem("milkaData", JSON.stringify(D));
+    localStorage.setItem("milkaDataLocalTime", String(Date.now()));
+    return true;
+  } catch (err) {
+    console.error("Milka local save failed (storage quota or browser restriction):", err);
+    cloudIndicator("error");
+    toast("⚠️ Browser storage full. Cloud sync will be attempted; please download a backup and reduce large photos.");
+    return false;
+  }
 }
 function saveData() {
   saveDataLocalOnly();
@@ -16009,17 +15973,23 @@ function saveBooking(status) {
 
   let pendingInventoryImage = "";
 let pendingInventoryImagePos = {x:50, y:50};
+function compressMilkaImage(file, maxSide=1100, quality=0.72) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader(); reader.onerror=reject;
+    reader.onload=()=>{const img=new Image();img.onerror=reject;img.onload=()=>{
+      const scale=Math.min(1,maxSide/Math.max(img.width,img.height));
+      const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
+      const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      resolve(canvas.toDataURL("image/jpeg",quality));
+    };img.src=reader.result;};reader.readAsDataURL(file);
+  });
+}
 function handleInventoryImage(input) {
-  const file = input.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = e => {
-    pendingInventoryImage = e.target.result;
-    pendingInventoryImagePos = {x:50, y:50};
-    renderInventoryImgPreview();
-    document.getElementById("i_imgAdjustRow").style.display = "flex";
-  };
-  reader.readAsDataURL(file);
+  const file=input.files[0]; if(!file)return;
+  compressMilkaImage(file,1000,0.68).then(data=>{
+    pendingInventoryImage=data;pendingInventoryImagePos={x:50,y:50};renderInventoryImgPreview();
+    document.getElementById("i_imgAdjustRow").style.display="flex";
+  }).catch(err=>{console.error(err);toast("Could not process this image. Please try another photo.");});
 }
 function renderInventoryImgPreview() {
   const p = pendingInventoryImagePos;
@@ -16264,14 +16234,11 @@ function saveExpense() {
 
 let pendingStaffDocs = { aadhar: "", pan: "" };
 function handleStaffDoc(input, type) {
-  const file = input.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = e => {
-    pendingStaffDocs[type] = e.target.result;
-    document.getElementById(`st_${type}Preview`).innerHTML = `<img src="${pendingStaffDocs[type]}" style="width:100%;height:100%;object-fit:cover;">`;
-  };
-  reader.readAsDataURL(file);
+  const file=input.files[0];if(!file)return;
+  compressMilkaImage(file,1200,0.72).then(data=>{
+    pendingStaffDocs[type]=data;
+    document.getElementById(`st_${type}Preview`).innerHTML=`<img src="${data}" style="width:100%;height:100%;object-fit:cover;">`;
+  }).catch(err=>{console.error(err);toast("Could not process this document photo.");});
 }
 function resetStaffDocPickers() {
   pendingStaffDocs = { aadhar: "", pan: "" };
